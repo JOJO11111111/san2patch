@@ -7,6 +7,8 @@
 
 {{vuln_info_final | to_xml("Vulnerability_Info")}}
 
+{{sanitizer_facts | san_facts_block | adjust_indent(0)}}
+
 <How-To-Fix>
     <Guideline>{{fix_strategy.guideline}}</Guideline>
     <Description>{{fix_strategy.description}}</Description>

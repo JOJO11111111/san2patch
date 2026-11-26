@@ -6,17 +6,30 @@ Your objective is to assess the selected code modification locations for fixing 
 <Instruction>
 Evaluate the code modification locations selected by the LLM to fix the vulnerability.
 Assign a score based on the accuracy, relevance, and potential effectiveness of the selected locations.
+Score the location against the MEASURED facts in Sanitizer_Facts, not against the prose in Vulnerability_Info.
+Vulnerability_Info was written by an earlier LLM stage that saw only the sanitizer report, so it tends to name whichever file appears at the top of the crash trace. Agreeing with it is NOT evidence that a location is correct.
 </Instruction>
 
 <Approach>
-1. Verify whether the selected fix location aligns with the provided vulnerability information (e.g., root cause, type).
-2. Deduct points if the selected fix location is unrelated to the described vulnerability.
-3. Deduct points if modifying the selected location is unlikely to resolve the vulnerability.
-4. Deduct points if modifying the selected location is likely to interfere with the program's core functionality.
+1. Work through Sanitizer_Facts/Derived_Constraints one at a time. For each, decide whether the selected location SATISFIES it, CONTRADICTS it, or is UNRELATED to it.
+2. A location that contradicts a derived constraint must score 3 or below, however plausible its rationale sounds.
+3. A location that satisfies the constraints AND whose rationale names the specific variable, expression or bound that is wrong should score 8 or above.
+4. If the rationale only asserts that the location is near the crash, or in the same file as the crash, without naming what is actually wrong there, score 5 or below. Proximity to the crash is not a reason.
+5. Deduct points if modifying the selected location is unlikely to resolve the vulnerability.
+6. Deduct points if modifying the selected location is likely to interfere with the program's core functionality.
+7. Score 1 if the only way to stop the crash at this location would be to remove, disable or short-circuit the surrounding functionality. Suppressing the feature is not a fix.
+8. Set your confidence LOW when the facts do not discriminate between this location and the other frames in the trace, for instance when the report is unsymbolised or when no size or address information was recoverable. Do not report high confidence merely because the reasoning reads fluently.
 </Approach>
+
+<Rationale_Requirement>
+Begin your rationale by quoting the single derived constraint that most strongly supports or refutes this location, then state in one sentence what concrete thing at this location is wrong.
+If no constraint bears on the location either way, say so explicitly and lower your confidence accordingly.
+</Rationale_Requirement>
 
 Input:
 {{vuln_info_final | to_xml("Vulnerability_Info") | adjust_indent(1)}}
+
+{{sanitizer_facts | san_facts_block | adjust_indent(1)}}
 
 <Where-To-Fix_Info>
     <Where-To-Fix_Info_Text>The information provided by the LLM about where to fix the issue is as follows:</Where-To-Fix_Info_Text>

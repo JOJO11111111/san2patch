@@ -6,16 +6,40 @@ The code fix location should always be chosen based on the stack traces.
 Please refer to the How_To_Select_Stack_Trace methodology we provided for each type of vulnerability, and select fix location based on Stack Trace.
 You should select stack trace from Stack Trace, not from the original Sanitizer output.
 Answer filenames as relative paths from the root directory of source, not absolute paths.
+Before you answer, check your chosen location against every entry in Sanitizer_Facts/Derived_Constraints. If a constraint rules your location out, choose a different one.
 </Instruction>
 
+{% set cwe_family = resolve_cwe_family(vuln_info_final.type, vuln_info_final.root_cause) %}
 <How_To_Select_Stack_Trace>
 - When selecting a stack trace to determine where to apply the patch, it is recommended to start at the top, as it is more directly related to the vulnerability.
-{% if "CWE-416" == vuln_info_final.type %}- For use after free vulnerabilities, you need to fix the memory freeing part and the memory accessing part at the same time.
-- Therefore, one entry in **memory_free_stack_trace and one entry in crash_stack_trace must be selected at the same time**.
-{% elif "CWE-122" == vuln_info_final.type %}- For Heap-based buffer overflow vulnerabilities, you need to fix the part that allocates memory or the part that accesses memory.
+- The topmost frame is where the fault was DETECTED. It is not necessarily where the bad value was PRODUCED. When the Derived_Constraints say the length or pointer was computed earlier, move down the stack to the frame that computes it.
+{% if cwe_family == "use_after_free" %}- This is a lifetime bug ({{vuln_info_final.type}}): the memory is freed in one place and used in another, and fixing only one side usually leaves the bug reachable.
+- Therefore, **one entry in memory_free_stack_trace and one entry in crash_stack_trace must be selected at the same time**.
+- Prefer a fix that corrects the lifetime (clear the pointer at the free site, or do not free yet) over one that only adds a check at the use site.
+{% elif cwe_family == "heap_overflow" %}- This is a heap buffer overflow ({{vuln_info_final.type}}). Either the allocation is too small or the access goes too far, and the report tells you which.
 - Therefore, you need to **select one entry in memory_allocate_stack_trace or crash_stack_trace**.
-{% elif "CWE-119" == vuln_info_final.type %}- For the remaining Buffer Overflow vulnerabilities except Heap-based buffer overflow, you need to fix the part that accesses corrupted memory.
+- If the access size exceeds the whole region, the allocation is not the problem: the length computation is. Select the frame that computes the length.
+{% elif cwe_family == "buffer_overflow" %}- This is a spatial memory error ({{vuln_info_final.type}}): corrupted or out-of-range memory is accessed.
 - Therefore, you need to **select one entry in crash_stack_trace**.
+- Use the Region facts to decide which bound is missing: an access past the END needs an upper-bound check, an access BEFORE the start needs a lower-bound check, and the two fixes are not interchangeable.
+{% elif cwe_family == "null_deref" %}- This is a NULL pointer dereference ({{vuln_info_final.type}}).
+- Therefore, we need to **select one entry in crash_stack_trace**, among the top few frames.
+- Exactly one pointer expression on the crashing line is NULL. Name that pointer in your rationale. A location whose rationale does not identify the specific NULL pointer is not an acceptable answer.
+- Also consider the frame that was supposed to set the pointer: if the pointer should never have been NULL, the fix belongs there instead.
+{% elif cwe_family == "divide_by_zero" %}- This is a divide-by-zero ({{vuln_info_final.type}}).
+- Therefore, we need to **select one entry in crash_stack_trace**, at or just above the division.
+- The check must be on the divisor itself. Selecting a frame where the divisor is first read from input is also valid and often matches the upstream fix.
+{% elif cwe_family == "integer" %}- This is an integer-arithmetic defect ({{vuln_info_final.type}}). There is no memory corruption, so the stack trace is only context.
+- Therefore, you must **select the exact line reported by the sanitizer**, in crash_stack_trace.
+- The fix is a range or overflow check on the operands of that expression. Moving it to another frame is almost certainly wrong.
+{% elif cwe_family == "uninitialized" %}- This is a use of uninitialized memory ({{vuln_info_final.type}}).
+- Therefore, **select one entry in crash_stack_trace**, and also consider the frame that declares or allocates the value.
+- The fix is normally to initialise at the declaration or allocation site, not to tolerate garbage at the use site.
+{% elif cwe_family == "infinite_loop" %}- This is excessive or unbounded iteration ({{vuln_info_final.type}}).
+- Therefore, **select the frame that contains the loop**, in crash_stack_trace.
+- The fix is a termination condition on that loop, usually a bound against the end of the input.
+{% elif cwe_family == "resource" %}- This is a resource-management defect ({{vuln_info_final.type}}).
+- Therefore, **select the frame that acquires the resource**, in crash_stack_trace or memory_allocate_stack_trace.
 {% else %}- For Null Pointer Dereference, Integer Overflow or Wraparound, Divide by Zero, etc. vulnerabilities, you need to fix one of the top few parts of the call stack where the crash occurred.
 - Therefore, we need to **select one entry in crash_stack_trace**.
 {% endif %}</How_To_Select_Stack_Trace>
@@ -24,12 +48,15 @@ Answer filenames as relative paths from the root directory of source, not absolu
 - The simplest way to do this is to consider fixing the code location where the vulnerability occurs.
 - However, in some cases, fixing the vulnerability location may not allow the original functionality to work.
 - In this case, you need to analyze the stack trace where the vulnerability occurs to determine which code locations need to be fixed.
+- Do not pick a location where the only possible fix is to disable or skip the surrounding feature. Removing the crashing functionality is not a fix.
 - Fix_location should respond with only 1 or 2 locations.
 </Approach>
 
 Input:
 
 {{vuln_info_final | to_xml("Vulnerability_Info") | adjust_indent(0)}}
+
+{{sanitizer_facts | san_facts_block | adjust_indent(0)}}
 
 <Crash_Stack_Trace>
 {% for trace in crash_stack_trace %}

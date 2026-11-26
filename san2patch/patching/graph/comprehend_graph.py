@@ -12,6 +12,10 @@ from san2patch.context import (
 from san2patch.patching.context.code_context import (
     get_code_block_from_file_with_lines,
 )
+from san2patch.patching.context.sanitizer_facts import (
+    SanitizerFacts,
+    parse_sanitizer_facts,
+)
 from san2patch.patching.llm.base_llm_patcher import BaseLLMPatcher, ask
 from san2patch.patching.llm.openai_llm_patcher import GPT4oPatcher
 from san2patch.patching.prompt.patch_prompts import (
@@ -43,6 +47,10 @@ class PackageState(BaseModel):
 class VulnerabilityState(BaseModel):
     vuln_id: Annotated[str, fixed_value] = ""
     sanitizer_output: Annotated[str, fixed_value] = ""
+    # Structured facts extracted deterministically from sanitizer_output.
+    # Lives on the shared state so that wheretofix, the judge and genpatch can
+    # all score against the same numbers instead of re-reading the raw log.
+    sanitizer_facts: Annotated[SanitizerFacts, fixed_value] = SanitizerFacts()
 
 
 class ConfigState(BaseModel):
@@ -261,6 +269,28 @@ def generate_comprehend_graph(
         ):
             stack_trace.code = get_stack_trace_code(stack_trace)
 
+    def ExtractSanitizerFacts(state: ComprehendState):
+        """Deterministically pull the quantitative facts out of the raw log.
+
+        No LLM call, so this adds no cost and no run-to-run variance. Runs
+        before everything else so that every later stage can reference it.
+        """
+        state.sanitizer_facts = parse_sanitizer_facts(state.sanitizer_output)
+
+        if state.sanitizer_facts.is_empty():
+            logger.warning(
+                f"Could not extract structured sanitizer facts for {state.vuln_id}. "
+                "Downstream prompts will fall back to the raw log only."
+            )
+        else:
+            logger.info(
+                f"Sanitizer facts for {state.vuln_id}: "
+                f"{state.sanitizer_facts.error_class} / "
+                f"{len(state.sanitizer_facts.derived)} derived constraint(s)"
+            )
+
+        return state
+
     @read_node_cache(
         graph_name=graph_name, cache_model=OutputState, mock=True, enabled=cached
     )
@@ -356,13 +386,16 @@ def generate_comprehend_graph(
 
         return state
 
+    comprehend_builder.add_node("comprehend_facts", ExtractSanitizerFacts)
     comprehend_builder.add_node("comprehend_stacktrace", GetStackTrace)
     for i in range(consistency_num):
         comprehend_builder.add_node(f"comprehend_branch_{i}", BranchComprehend)
     comprehend_builder.add_node("comprehend_aggregate", AggregateComprehend)
 
-    comprehend_builder.set_entry_point("comprehend_stacktrace")
+    comprehend_builder.set_entry_point("comprehend_facts")
     comprehend_builder.set_finish_point("comprehend_aggregate")
+
+    comprehend_builder.add_edge("comprehend_facts", "comprehend_stacktrace")
 
     for i in range(consistency_num):
         comprehend_builder.add_edge("comprehend_stacktrace", f"comprehend_branch_{i}")

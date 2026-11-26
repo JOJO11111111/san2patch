@@ -10,6 +10,8 @@ When explaining, you need to write down as much information as possible.
 
 {{sanitizer_output | to_xml("Sanitizer_Output") | adjust_indent(0) }}
 
+{{sanitizer_facts | san_facts_block | adjust_indent(0)}}
+
 <Instruction>
 Using the information above, identify the root cause of the vulnerability.
 Explain that the root cause corresponds to a weakness in CWE.
