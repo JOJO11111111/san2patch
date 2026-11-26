@@ -34,6 +34,7 @@ def tally(name: str) -> None:
         return
 
     rows, fixed, modes = [], 0, Counter()
+    per_bug = {}
     for path in files:
         try:
             data = json.load(open(path))
@@ -59,8 +60,16 @@ def tally(name: str) -> None:
             for c in data.get("fix_location_final", [])
         )
         rows.append((vuln_id, status, locs, data.get("select_method", "?")))
+        # A bug counts as fixed if ANY of its retry attempts succeeded.
+        prev = per_bug.get(vuln_id, (False, 0))
+        per_bug[vuln_id] = (prev[0] or is_fixed, prev[1] + 1)
 
-    print(f"\n=== {name}: {fixed}/{len(files)} reported success ===")
+    bugs_fixed = sum(1 for ok, _ in per_bug.values() if ok)
+    print(f"\n=== {name}: {bugs_fixed}/{len(per_bug)} BUGS fixed "
+          f"({fixed}/{len(files)} individual attempts succeeded) ===")
+    for vuln_id, (ok, n) in sorted(per_bug.items()):
+        print(f"  {'FIXED    ' if ok else 'not fixed'}  {vuln_id:18s} ({n} attempt{'s' if n != 1 else ''})")
+    print("  --- per attempt ---")
     for vuln_id, status, locs, method in rows:
         print(f"  {vuln_id:18s} {status:28s} [{method}] {locs}")
     if modes:

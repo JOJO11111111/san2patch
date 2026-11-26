@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
 # Run one experiment arm against the san2patch container.
 #
-# The container has NO bind mounts, so the code must be pushed in with
-# `docker cp` every time you switch arms. Forgetting that silently runs the
-# wrong code, so this script always re-syncs and always prints which arm is
-# actually live before spending any money.
+# The container has NO bind mounts, so an arm's code must be pushed in with
+# `docker cp`. Forgetting that silently runs the wrong code and wastes a paid
+# run, so this script always re-syncs and always prints which arm is actually
+# live before spending anything.
+#
+# It does NOT switch branches. The arm's code is extracted from a git ref with
+# `git archive` into a temp dir, so your working tree, your uncommitted edits
+# and these scripts themselves are never touched.
 #
 # Usage:
-#   scripts/run_arm.sh <git-ref> <experiment-name> <vuln-ids> [select-method] [workers] [retry-cnt]
+#   scripts/run_arm.sh <git-ref|worktree> <experiment-name> <vuln-ids> \
+#                      [select-method] [workers] [retry-cnt]
 #
 # Examples:
-#   scripts/run_arm.sh main          armA_baseline_s1 CVE-2016-1839 greedy 1 1
-#   scripts/run_arm.sh facts-and-cwe armB_facts_s1    vulnloc       greedy 4 5
+#   scripts/run_arm.sh facts-and-cwe smoke_facts CVE-2016-1839 greedy 1 1
+#   scripts/run_arm.sh main          armA_base   vulnloc       greedy 4 5
+#   scripts/run_arm.sh worktree      quick_test  CVE-2016-1839 greedy 1 1
+#
+# `worktree` uses your current files as-is, committed or not.
 
 set -euo pipefail
 
-GIT_REF="${1:?git ref (e.g. main or facts-and-cwe)}"
+GIT_REF="${1:?git ref (main | facts-and-cwe | worktree)}"
 EXP_NAME="${2:?experiment name}"
 VULN_IDS="${3:?vuln ids, or a group: vulnloc / san2vuln}"
 SELECT_METHOD="${4:-greedy}"
@@ -25,13 +33,20 @@ RETRY_CNT="${6:-5}"
 HOST_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTAINER="san2patch"
 
-echo "=== 1. checking out ${GIT_REF} on the host ==="
 cd "$HOST_REPO"
-if ! git diff --quiet || ! git diff --cached --quiet; then
-  echo "ERROR: uncommitted changes. Commit or stash before switching arms." >&2
-  exit 1
+
+echo "=== 1. staging code for arm '${GIT_REF}' ==="
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+if [ "$GIT_REF" = "worktree" ]; then
+  cp -a "$HOST_REPO/san2patch" "$STAGE/"
+  echo "    using the live working tree"
+else
+  git rev-parse --verify "$GIT_REF" >/dev/null 2>&1 \
+    || { echo "ERROR: no such git ref: $GIT_REF" >&2; exit 1; }
+  git archive "$GIT_REF" san2patch | tar -x -C "$STAGE"
+  echo "    extracted $(git rev-parse --short "$GIT_REF") without touching your working tree"
 fi
-git checkout "$GIT_REF"
 
 echo "=== 2. container up? ==="
 docker start "$CONTAINER" >/dev/null 2>&1 || true
@@ -40,7 +55,8 @@ docker exec "$CONTAINER" docker start san2patch-benchmark >/dev/null 2>&1 || tru
 docker exec "$CONTAINER" docker ps --format '    inner: {{.Names}} {{.Status}}'
 
 echo "=== 3. pushing code into the container ==="
-docker cp "$HOST_REPO/san2patch" "$CONTAINER:/app/"
+docker exec "$CONTAINER" rm -rf /app/san2patch
+docker cp "$STAGE/san2patch" "$CONTAINER:/app/"
 docker exec "$CONTAINER" bash -c \
   'find /app/san2patch -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null; true'
 
